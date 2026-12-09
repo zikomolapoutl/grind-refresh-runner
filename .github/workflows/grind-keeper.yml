@@ -36,10 +36,12 @@ jobs:
               else echo "alarm already open (dedup)"; fi
             else echo "commit recency healthy"; fi
           fi
-          # --- 2) codespace refresh duty: resurrect at 01/13 UTC, run 2 cycles ---
-          HOUR=$(date -u +%H)
-          if [ "$HOUR" = "01" ] || [ "$HOUR" = "13" ]; then
-            echo "duty hour $HOUR — checking codespace $CSNAME"
+          # --- 2) codespace refresh duty: resurrect when the runner has been silent >20h
+          #     (FIX 2026-12-09: hour-gating missed duty windows because GHA schedule
+          #     runs drift by hours on free tier — 44 keeper runs in 18d, ZERO duty hits.
+          #     Commit-age gating is schedule-drift-immune.)
+          if [ -n "$LAST" ] && [ "$AGE" -gt 72000 ]; then
+            echo "runner silent ${AGE}s (>20h) — checking codespace $CSNAME"
             STATE=$(curl -s -H "Authorization: Bearer $CSPAT" \
               "https://api.github.com/user/codespaces/$CSNAME" \
               | python3 -c "import sys,json; print(json.load(sys.stdin).get('state'))" 2>/dev/null || echo "")
@@ -67,5 +69,5 @@ jobs:
               echo "not shut down ($STATE) — nothing to do"
             fi
           else
-            echo "not a duty hour (UTC hour=$HOUR) — dead-man check only"
+            echo "runner fresh (${AGE}s) — dead-man check only"
           fi
