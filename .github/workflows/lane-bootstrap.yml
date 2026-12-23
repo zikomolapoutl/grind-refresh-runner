@@ -29,16 +29,17 @@ jobs:
             -d '{"key":"MANIFEST_URL","values":[{"context":"all","value":"https://huggingface.co/datasets/elizabethadams5935/genai-public-corpus-study-assets/resolve/main/index/w3-a.data"}]}' \
             -o /dev/null -w "MANIFEST_URL -> %{http_code}\n"
 
-          echo "== 2. create chain build hook (branch lane) =="
-          HOOK_URL=$(curl -s -X POST -H "$H" -H "Content-Type: application/json" \
-            "$A/sites/$SITE/build_hooks" -d '{"title":"chain","branch":"lane"}' \
-            | python3 -c "import sys,json; print(json.load(sys.stdin).get('url',''))")
-          echo "hook: $HOOK_URL"
+          echo "== 2. chain build hook (reuse existing, else create) =="
+          pip3 install --quiet pynacl 2>/dev/null || pip3 install --quiet --break-system-packages pynacl
+          HOOK_URL=$(curl -s -H "$H" "$A/sites/$SITE/build_hooks" \
+            | python3 -c "import sys,json; hs=json.load(sys.stdin); print(next((h['url'] for h in hs if h.get('title')=='chain'),''))")
           if [ -z "$HOOK_URL" ]; then
-            # maybe exists already — list and reuse
-            HOOK_URL=$(curl -s -H "$H" "$A/sites/$SITE/build_hooks" \
-              | python3 -c "import sys,json; hs=json.load(sys.stdin); print(next((h['url'] for h in hs if h.get('title')=='chain'),''))")
-            echo "existing hook: $HOOK_URL"
+            HOOK_URL=$(curl -s -X POST -H "$H" -H "Content-Type: application/json" \
+              "$A/sites/$SITE/build_hooks" -d '{"title":"chain","branch":"lane"}' \
+              | python3 -c "import sys,json; print(json.load(sys.stdin).get('url',''))")
+            echo "hook created: $HOOK_URL"
+          else
+            echo "hook reused: $HOOK_URL"
           fi
 
           echo "== 3. store hook URL as secret W3HOOK on this repo =="
