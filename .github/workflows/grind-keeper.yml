@@ -80,10 +80,7 @@ jobs:
           #     NOTE: a deliberately HALTED chain also looks stalled: retire by
           #     deleting secret W3HOOK.
           if [ -n "${W3HFT:-}" ] && [ -n "${W3HOOK:-}" ]; then
-            W3TS=$(curl -s -H "Authorization: Bearer $W3HFT"               "https://huggingface.co/api/datasets/elizabethadams5935/genai-public-corpus-study-assets/tree/main/index"               | python3 -c "import sys,json
-fs=json.load(sys.stdin)
-f=[x for x in fs if 'w3-a' in x.get('path','')]
-print(f[0]['lastCommit']['date'] if f else '')" 2>/dev/null || echo "")
+            W3TS=$(curl -s -H "Authorization: Bearer $W3HFT"               "https://huggingface.co/api/datasets/elizabethadams5935/genai-public-corpus-study-assets/tree/main/index"               | python3 -c "import sys,json; fs=json.load(sys.stdin); f=[x for x in fs if 'w3-a' in x.get('path','')]; print(f[0]['lastCommit']['date'] if f else '')" 2>/dev/null || echo "")
             if [ -n "$W3TS" ]; then
               W3AGE=$(( $(date +%s) - $(date -d "$W3TS" +%s) ))
               echo "w3 lane manifest: $W3TS (${W3AGE}s ago)"
