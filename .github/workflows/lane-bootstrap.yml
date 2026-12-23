@@ -63,6 +63,12 @@ jobs:
               print("W3HOOK secret ->", r.status)
           PY
 
+          echo "== 3b. sync CHAIN_HOOK env to the live hook =="
+          curl -s -X PUT -H "$H" -H "Content-Type: application/json" \
+            "$A/accounts/$ACCT/env/CHAIN_HOOK?site_id=$SITE" \
+            -d "{\"key\":\"CHAIN_HOOK\",\"values\":[{\"context\":\"all\",\"value\":\"$HOOK_URL\"}]}" \
+            -o /dev/null -w "CHAIN_HOOK env -> %{http_code}\n"
+
           echo "== 4. fire the chain =="
           CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST -d "" "$HOOK_URL")
           echo "fire: HTTP $CODE"
