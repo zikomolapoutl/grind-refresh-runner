@@ -1,0 +1,33 @@
+name: lane-poll
+on:
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  poll:
+    runs-on: ubuntu-latest
+    steps:
+      - name: dump netlify lane state
+        env:
+          NLPAT: ${{ secrets.NL_PAT }}
+          SITE: a155b37d-2a5d-4ff1-a16d-ab1cf1f5e145
+        run: |
+          set -u
+          H="Authorization: Bearer $NLPAT"
+          A="https://api.netlify.com/api/v1"
+          echo "== deploys =="
+          curl -s -H "$H" "$A/sites/$SITE/deploys?per_page=6" | \
+            python3 -c "import sys,json
+for d in json.load(sys.stdin):
+    print(d.get('id'), d.get('state'), d.get('context'), d.get('created_at'), '|', str(d.get('error_message') or '')[:80])"
+          echo "== builds =="
+          curl -s -H "$H" "$A/sites/$SITE/builds?per_page=4" | \
+            python3 -c "import sys,json
+for b in json.load(sys.stdin):
+    print(b.get('id'), 'done=', b.get('done'), b.get('created_at'), '|', str(b.get('error') or '')[:80])"
+          echo "== env values =="
+          curl -s -H "$H" "$A/sites/$SITE/env" | \
+            python3 -c "import sys,json
+for e in json.load(sys.stdin):
+    v=(e.get('values') or [{}])[0].get('value','')
+    print(e.get('key'), '=', v[:80])"
