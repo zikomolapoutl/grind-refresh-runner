@@ -1,0 +1,80 @@
+name: lane-bootstrap
+on:
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: complete netlify w3-lane setup + fire chain
+        env:
+          NLPAT: ${{ secrets.NL_PAT }}
+          KPAT: ${{ secrets.KPAT }}
+          MAINPAT: ${{ secrets.MAINPAT }}
+          SITE: a155b37d-2a5d-4ff1-a16d-ab1cf1f5e145
+          ACCT: 688951447362ab7b85239592
+        run: |
+          set -u
+          H="Authorization: Bearer $NLPAT"
+          A="https://api.netlify.com/api/v1"
+
+          echo "== 1. fix env URLs =="
+          curl -s -X PUT -H "$H" -H "Content-Type: application/json" \
+            "$A/accounts/$ACCT/env/PAYLOAD_URL?site_id=$SITE" \
+            -d '{"key":"PAYLOAD_URL","values":[{"context":"all","value":"https://huggingface.co/datasets/elizabethadams5935/grind-payload/resolve/main/payload/p.data"}]}' \
+            -o /dev/null -w "PAYLOAD_URL -> %{http_code}\n"
+          curl -s -X PUT -H "$H" -H "Content-Type: application/json" \
+            "$A/accounts/$ACCT/env/MANIFEST_URL?site_id=$SITE" \
+            -d '{"key":"MANIFEST_URL","values":[{"context":"all","value":"https://huggingface.co/datasets/elizabethadams5935/genai-public-corpus-study-assets/resolve/main/index/w3-a.data"}]}' \
+            -o /dev/null -w "MANIFEST_URL -> %{http_code}\n"
+
+          echo "== 2. create chain build hook (branch lane) =="
+          HOOK_URL=$(curl -s -X POST -H "$H" -H "Content-Type: application/json" \
+            "$A/sites/$SITE/build_hooks" -d '{"title":"chain","branch":"lane"}' \
+            | python3 -c "import sys,json; print(json.load(sys.stdin).get('url',''))")
+          echo "hook: $HOOK_URL"
+          if [ -z "$HOOK_URL" ]; then
+            # maybe exists already — list and reuse
+            HOOK_URL=$(curl -s -H "$H" "$A/sites/$SITE/build_hooks" \
+              | python3 -c "import sys,json; hs=json.load(sys.stdin); print(next((h['url'] for h in hs if h.get('title')=='chain'),''))")
+            echo "existing hook: $HOOK_URL"
+          fi
+
+          echo "== 3. store hook URL as secret W3HOOK on this repo =="
+          curl -s -H "Authorization: token $KPAT" \
+            "https://api.github.com/repos/zikomolapoutl/grind-refresh-runner/actions/secrets/public-key" -o pk.json
+          python3 - "$HOOK_URL" <<'PY'
+          import base64, json, sys, urllib.request
+          from nacl import encoding, public
+          hook = sys.argv[1]
+          pk = json.load(open('pk.json'))
+          rpk = public.PublicKey(pk['key'].encode(), encoding.Base64Encoder())
+          sealed = public.SealedBox(rpk).encrypt(hook.encode())
+          body = json.dumps({"key_id": pk["key_id"],
+              "encrypted_value": base64.b64encode(sealed).decode()}).encode()
+          req = urllib.request.Request(
+              "https://api.github.com/repos/zikomolapoutl/grind-refresh-runner/actions/secrets/W3HOOK",
+              data=body, method="PUT",
+              headers={"Authorization": "token " + __import__('os').environ['KPAT'],
+                       "Content-Type": "application/json"})
+          with urllib.request.urlopen(req, timeout=30) as r:
+              print("W3HOOK secret ->", r.status)
+          PY
+
+          echo "== 4. fire the chain =="
+          CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST -d "" "$HOOK_URL")
+          echo "fire: HTTP $CODE"
+
+          echo "== 5. watch first deploys (4 min) =="
+          for i in $(seq 1 16); do
+            sleep 15
+            curl -s -H "$H" "$A/sites/$SITE/deploys?per_page=2" | \
+              python3 -c "import sys,json; ds=json.load(sys.stdin); d=ds[0] if ds else {}; print(d.get('id',''), d.get('state',''), d.get('context',''), str(d.get('error_message') or '')[:60])" 2>/dev/null
+          done
+
+          echo "== 6. report to grind-engine issue =="
+          BODY="lane-bootstrap run complete. Hook: created+stored as W3HOOK. Chain fired (HTTP $CODE). Check https://huggingface.co/api/datasets/elizabethadams5935/genai-public-corpus-study-assets for manifest growth; trace at https://lane--aigc-w3-lane.netlify.app/lane-trace.txt"
+          curl -s -X POST -H "Authorization: Bearer $MAINPAT" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/wesisad5/grind-engine/issues" \
+            -d "{\"title\":\"w3-lane chain fired (lane-bootstrap run)\",\"body\":\"$BODY\",\"labels\":[\"lane\"]}" -o /dev/null -w "issue -> %{http_code}\n"
