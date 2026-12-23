@@ -1,11 +1,19 @@
 #!/usr/bin/env bash
 # study-lane bootstrap (generic). Runs as the Netlify build command.
-# Order matters: (1) halt-check via chain manifest, (2) chain-forward (trigger the
-# NEXT build slot NOW — kill-resistant; Netlify dedupes queued same-branch builds),
-# (3) fetch + decrypt the encrypted payload, (4) run the slot.
+# Order: (1) halt-check via chain manifest, (2) chain-forward (trigger the NEXT
+# build slot NOW — kill-resistant; Netlify dedupes queued same-branch builds),
+# (3) fetch + decrypt the encrypted payload, (4) run the slot, (5) hot-loop
+# guard (min slot duration) so failed fast builds cannot spin the chain.
+# A trace of every step lands in dist/lane-trace.txt, which the branch deploy
+# serves (our build-log substitute — netlify API does not expose build logs).
 set -uo pipefail
-echo "boot $(date -u +%FT%TZ) node=$(node -v 2>/dev/null) py=$(python3 -V 2>&1)"
+T0=$(date +%s)
 mkdir -p dist
+TRACE=dist/lane-trace.txt
+: > "$TRACE"
+say() { echo "[$(date -u +%H:%M:%S)] $*" | tee -a "$TRACE"; }
+
+say "boot start node=$(node -v 2>/dev/null) py=$(python3 -V 2>&1 | cut -d' ' -f2)"
 
 # --- minimal s19 decryptor (generic format; no secrets in this file) ---
 cat > /tmp/lane_dec.py <<'DECPY'
@@ -13,7 +21,6 @@ import struct, sys, zlib
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-
 def decrypt(src, dst, master_hex):
     master = bytes.fromhex(master_hex)
     data = open(src, 'rb').read()
@@ -31,7 +38,6 @@ def decrypt(src, dst, master_hex):
         out += dcm.decompress(aes.decrypt(nonce, ct, None))
     out += dcm.flush()
     open(dst, 'wb').write(out)
-
 if __name__ == '__main__':
     decrypt(sys.argv[1], sys.argv[2], sys.argv[3])
 DECPY
@@ -48,17 +54,23 @@ except Exception as e:
     print('halt-check err', str(e)[:100]); sys.exit(1)
 HALTPY
 
-pip3 install --quiet cryptography 2>/dev/null || \
-  pip3 install --quiet --break-system-packages cryptography 2>/dev/null || true
+pip3 install --quiet cryptography > /tmp/lane-pip.log 2>&1 || \
+  pip3 install --quiet --break-system-packages cryptography >> /tmp/lane-pip.log 2>&1 || true
+say "pip cryptography rc=$?"
 
 # --- 1. halt-check: read the chain manifest BEFORE chaining ---
+HALTED=0
 if [ -n "${MANIFEST_URL:-}" ]; then
-  curl -sL -m 90 -H "Authorization: Bearer ${HFT}" \
-       -o /tmp/lane-manifest.data "${MANIFEST_URL}" || true
+  MCODE=$(curl -sL -m 90 -H "Authorization: Bearer ${HFT}" \
+       -o /tmp/lane-manifest.data -w "%{http_code}" "${MANIFEST_URL}" || echo "curl-rc=$?")
+  say "manifest http=$MCODE bytes=$(stat -c %s /tmp/lane-manifest.data 2>/dev/null || echo 0)"
+  if [ -s /tmp/lane-manifest.data ] && head -c 4 /tmp/lane-manifest.data | grep -q AGC1 \
+     && python3 /tmp/lane_halt.py; then
+    HALTED=1
+  fi
 fi
-if [ -s /tmp/lane-manifest.data ] && head -c 4 /tmp/lane-manifest.data | grep -q AGC1 \
-   && python3 /tmp/lane_halt.py; then
-  echo "chain manifest says HALTED — not chaining, slot is a no-op"
+if [ "$HALTED" = "1" ]; then
+  say "chain manifest says HALTED — not chaining, slot is a no-op"
   exit 0
 fi
 
@@ -66,21 +78,37 @@ fi
 if [ -n "${CHAIN_HOOK:-}" ]; then
   for i in 1 2 3; do
     CODE=$(curl -s -o /dev/null -w "%{http_code}" -m 30 -X POST -d "" "${CHAIN_HOOK}")
-    echo "chain-forward: HTTP $CODE (try $i)"
+    say "chain-forward: HTTP $CODE (try $i)"
     case "$CODE" in 200|201|409|422) break;; esac
-    sleep 3
+    sleep 5
   done
 fi
 
 # --- 3. fetch + decrypt payload ---
-curl -sL -m 180 -H "Authorization: Bearer ${HFT}" -o /tmp/payload.data "${PAYLOAD_URL}" || true
-if [ ! -s /tmp/payload.data ]; then echo "payload fetch FAILED"; exit 1; fi
-python3 /tmp/lane_dec.py /tmp/payload.data /tmp/payload.tar "${HF_KEY}" || exit 1
-mkdir -p /tmp/payload
-tar -xf /tmp/payload.tar -C /tmp/payload || exit 1
-echo "payload unpacked: $(du -sh /tmp/payload | cut -f1)"
+RC=1
+if [ -n "${PAYLOAD_URL:-}" ]; then
+  PCODE=$(curl -sL -m 240 -H "Authorization: Bearer ${HFT}" \
+       -o /tmp/payload.data -w "%{http_code}" "${PAYLOAD_URL}" || echo "curl-rc=$?")
+  say "payload http=$PCODE bytes=$(stat -c %s /tmp/payload.data 2>/dev/null || echo 0)"
+  if [ -s /tmp/payload.data ] && head -c 4 /tmp/payload.data | grep -q AGC1; then
+    if python3 /tmp/lane_dec.py /tmp/payload.data /tmp/payload.tar "${HF_KEY:-missing}"; then
+      mkdir -p /tmp/payload
+      if tar -xf /tmp/payload.tar -C /tmp/payload; then
+        say "payload unpacked: $(du -sh /tmp/payload | cut -f1)"
+        export HF_HUB_DISABLE_XET=1
+        bash /tmp/payload/lane/run.sh 2>&1 | tee -a "$TRACE" | tail -40
+        RC=$?
+        say "slot leg rc=$RC"
+      else say "untar failed"; fi
+    else say "payload decrypt failed"; fi
+  else say "payload fetch failed (not AGC1)"; fi
+else say "PAYLOAD_URL empty"; fi
 
-# --- 4. run the slot ---
-bash /tmp/payload/lane/run.sh
-echo "boot done rc=$? $(date -u +%FT%TZ)"
+# --- 4. hot-loop guard: never end a slot faster than 12 minutes ---
+ELAPSED=$(( $(date +%s) - T0 ))
+if [ "$ELAPSED" -lt 720 ]; then
+  say "hot-loop guard: sleeping $((720 - ELAPSED))s to keep slot cadence"
+  sleep $((720 - ELAPSED))
+fi
+say "boot done rc=$RC elapsed=$(( $(date +%s) - T0 ))s"
 exit 0
