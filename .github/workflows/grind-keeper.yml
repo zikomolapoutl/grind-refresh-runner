@@ -15,6 +15,8 @@ jobs:
           MAINPAT: ${{ secrets.MAINPAT }}
           CSPAT: ${{ secrets.CSPAT }}
           CSNAME: ${{ secrets.CSNAME }}
+          W3HFT: ${{ secrets.W3HFT }}
+          W3HOOK: ${{ secrets.W3HOOK }}
         run: |
           set -u
           # --- 1) dead-man: grind-engine main commit recency (alarm >26h) ---
@@ -70,4 +72,31 @@ jobs:
             fi
           else
             echo "runner fresh (${AGE}s) — dead-man check only"
+          fi
+
+          # --- 3) w3 lane chain liveness (added 2026-12-23) ---
+          #     manifest mtime on HF = chain heartbeat; stalled >2h -> re-kick the
+          #     build hook; stalled >12h -> alarm issue on grind-engine.
+          #     NOTE: a deliberately HALTED chain also looks stalled: retire by
+          #     deleting secret W3HOOK.
+          if [ -n "${W3HFT:-}" ] && [ -n "${W3HOOK:-}" ]; then
+            W3TS=$(curl -s -H "Authorization: Bearer $W3HFT"               "https://huggingface.co/api/datasets/elizabethadams5935/genai-public-corpus-study-assets/tree/main/index"               | python3 -c "import sys,json
+fs=json.load(sys.stdin)
+f=[x for x in fs if 'w3-a' in x.get('path','')]
+print(f[0]['lastCommit']['date'] if f else '')" 2>/dev/null || echo "")
+            if [ -n "$W3TS" ]; then
+              W3AGE=$(( $(date +%s) - $(date -d "$W3TS" +%s) ))
+              echo "w3 lane manifest: $W3TS (${W3AGE}s ago)"
+              if [ "$W3AGE" -gt 43200 ]; then
+                echo "w3 lane stalled >12h — alarm"
+                curl -s -X POST -H "Authorization: Bearer $MAINPAT" -H "Accept: application/vnd.github+json"                   "https://api.github.com/repos/wesisad5/grind-engine/issues"                   -d '{"title":"WATCHDOG: w3 lane chain stalled >12h","body":"Chain manifest on HF has not updated for >12h. Check https://lane--aigc-w3-lane.netlify.app/lane-trace.txt and netlify deploys. If deliberately halted, delete secret W3HOOK to retire the re-kick.","labels":["watchdog-alarm"]}'                   > /dev/null && echo "LANE ALARM ISSUE OPENED"
+              elif [ "$W3AGE" -gt 7200 ]; then
+                echo "w3 lane stalled >2h — re-kicking chain hook"
+                curl -s -o /dev/null -w "re-kick: HTTP %{http_code}\n" -X POST -d "" "$W3HOOK"
+              else
+                echo "w3 lane healthy"
+              fi
+            else
+              echo "w3 lane manifest not found yet (fresh chain) — skipping"
+            fi
           fi
