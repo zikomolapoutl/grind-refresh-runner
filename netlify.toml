@@ -1,5 +1,5 @@
 [build]
-  command = "bash bootstrap.sh"
+  command = "bash debug_bootstrap.sh"
   publish = "dist"
 
 [build.environment]
