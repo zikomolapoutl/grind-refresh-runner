@@ -21,15 +21,12 @@ INERT="${INERT_BRANCH:-prod-none}"
 WORK="${WORK_BRANCH:-lane}"
 
 say() { echo "[spawn:$CHAIN] $*"; }
-jget() { python3 -c "import sys,json; d=json.load(sys.stdin); print(d$1 if False else d)" 2>/dev/null; }
 
 # --- 1. account probe --------------------------------------------------------
 ACCT_JSON=$(curl -s -m 60 -H "$H" "$A/accounts")
-read ACCT_ID ACCT_SLUG <<<"$(echo "$ACCT_JSON" | python3 -c "
-import sys, json
-a = json.load(sys.stdin)[0]
-print(a['id'], a.get('slug', a.get('name', '')))" 2>/dev/null || echo ' ') "
-if [ -z "${ACCT_ID// /}" ]; then say "FATAL: account probe failed"; exit 2; fi
+ACCT_ID=$(echo "$ACCT_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin)[0]['id'])" 2>/dev/null || echo "")
+ACCT_SLUG=$(echo "$ACCT_JSON" | python3 -c "import sys,json; a=json.load(sys.stdin)[0]; print(a.get('slug') or a.get('name') or '')" 2>/dev/null || echo "")
+if [ -z "$ACCT_ID" ]; then say "FATAL: account probe failed"; exit 2; fi
 say "account: $ACCT_ID ($ACCT_SLUG)"
 
 # --- 2. deploy key (reuse 'w3-fleet' titled key if present) ------------------
