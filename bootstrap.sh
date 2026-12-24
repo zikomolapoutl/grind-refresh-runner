@@ -104,11 +104,21 @@ if [ -n "${PAYLOAD_URL:-}" ]; then
   else say "payload fetch failed (not AGC1)"; fi
 else say "PAYLOAD_URL empty"; fi
 
-# --- 4. hot-loop guard: never end a slot faster than 12 minutes ---
+# --- 4. hot-loop guard: never end a slot faster than MIN_SLOT_SECONDS ---
+# (default 720s = 5/hour/site cadence; fleet sites may tune per-site)
+MIN_SLOT=${MIN_SLOT_SECONDS:-720}
 ELAPSED=$(( $(date +%s) - T0 ))
-if [ "$ELAPSED" -lt 720 ]; then
-  say "hot-loop guard: sleeping $((720 - ELAPSED))s to keep slot cadence"
-  sleep $((720 - ELAPSED))
+if [ "$ELAPSED" -lt "$MIN_SLOT" ]; then
+  say "hot-loop guard: sleeping $((MIN_SLOT - ELAPSED))s to keep slot cadence"
+  sleep $((MIN_SLOT - ELAPSED))
+fi
+
+# --- 5. end-fire redundancy: the start-fire (step 2) can be dropped by the
+# platform under load; re-fire here so the successor chain survives single
+# dropped fires (Netlify dedupes queued same-branch builds — safe).
+if [ -n "${CHAIN_HOOK:-}" ] && [ "$HALTED" != "1" ]; then
+  ECODE=$(curl -s -o /dev/null -w "%{http_code}" -m 30 -X POST -d "" "${CHAIN_HOOK}")
+  say "chain-end-fire: HTTP $ECODE"
 fi
 say "boot done rc=$RC elapsed=$(( $(date +%s) - T0 ))s"
 exit 0
