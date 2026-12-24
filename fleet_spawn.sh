@@ -116,7 +116,7 @@ cat > /tmp/bind.json <<BJ
 {"repo": {"provider": "github", "repo_path": "$REPO",
   "branch": "$INERT", "cmd": "bash bootstrap.sh", "dir": ".",
   "allowed_branches": ["$WORK"], "public_repo": true,
-  "private_logs": true, "deploy_key_id": $DK_ID}}
+  "private_logs": true, "deploy_key_id": "$DK_ID"}}
 BJ
 CODE=$(curl -s -m 90 -X PATCH -H "$H" -H "Content-Type: application/json" \
   "$A/sites/$SITE_ID" -d @/tmp/bind.json -o /dev/null -w "%{http_code}")
