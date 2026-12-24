@@ -20,29 +20,20 @@ jobs:
       matrix:
         item: ${{ fromJson(github.event.inputs.spec) }}
     steps:
-      - name: 'spawn chain ${{ matrix.item.chain }} on ${{ matrix.item.acct }}'
+      - name: 'resolve ${{ matrix.item.chain }} @ ${{ matrix.item.acct }}'
         env:
           FLEET_PATS: ${{ secrets.FLEET_PATS }}
-          W3HFT: ${{ secrets.W3HFT }}
-          W3KEY: ${{ secrets.W3KEY }}
-          KPAT: ${{ secrets.KPAT }}
           ITEM: ${{ toJSON(matrix.item) }}
+        run: python3 -c 'import json,os; it=json.loads(os.environ["ITEM"]); ps={p["n"]:p["t"] for p in json.loads(os.environ["FLEET_PATS"])}; [open(os.environ["GITHUB_ENV"],"a").write(f"{k}={v}\n") for k,v in {"FPAT":ps[it["acct"]],"CHAIN":it["chain"],"SITE_NAME":it["site"],"ACCT_NAME":it["acct"],"OFFSET":str(it.get("offset",0)),"BUDGET":str(it.get("budget",2000))}.items()]'
+      - name: 'spawn chain ${{ matrix.item.chain }}'
+        env:
+          HFT: ${{ secrets.W3HFT }}
+          HFK: ${{ secrets.W3KEY }}
+          KPAT: ${{ secrets.KPAT }}
           DOFIRE: ${{ github.event.inputs.fire }}
         run: |
           set -u
-          eval "$(python3 - <<'PY'
-import json, os
-it = json.loads(os.environ['ITEM'])
-ps = {p['n']: p['t'] for p in json.loads(os.environ['FLEET_PATS'])}
-print("FPAT=" + ps[it['acct']])
-print("CHAIN=" + it['chain'])
-print("SITE_NAME=" + it['site'])
-print("ACCT_NAME=" + it['acct'])
-print("OFFSET=" + str(it.get('offset', 0)))
-print("BUDGET=" + str(it.get('budget', 2000)))
-PY
-)"
-          export HFT="$W3HFT" HFK="$W3KEY" REPO="zikomolapoutl/grind-refresh-runner"
+          export REPO="zikomolapoutl/grind-refresh-runner"
           curl -s -m 60 https://raw.githubusercontent.com/zikomolapoutl/grind-refresh-runner/main/fleet_spawn.sh -o fs.sh
           bash fs.sh
   ledger:
@@ -53,7 +44,7 @@ PY
       - name: update fleet ledger
         env:
           FLEET_PATS: ${{ secrets.FLEET_PATS }}
-          W3HFT: ${{ secrets.W3HFT }}
+          HFT: ${{ secrets.W3HFT }}
           SPEC: ${{ github.event.inputs.spec }}
         run: |
           pip3 install --quiet huggingface_hub 2>&1 | tail -1
