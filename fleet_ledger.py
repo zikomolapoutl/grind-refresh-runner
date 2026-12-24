@@ -51,7 +51,13 @@ def main():
             sites = napi(pat, "/api/v1/sites?filter=all")
             site = next((s for s in sites if s.get("name") == it["site"]), None)
             if not site:
-                print(f"chain {it['chain']}: site {it['site']} not found — skipped")
+                # spawn failed + site was cleaned up (unbuildable account):
+                # drop any stale ledger entry so the keeper never re-kicks it
+                if it["chain"] in ledger:
+                    ledger.pop(it["chain"])
+                    print(f"chain {it['chain']}: site gone — stale ledger entry REMOVED")
+                else:
+                    print(f"chain {it['chain']}: site {it['site']} not found — skipped")
                 continue
             hooks = napi(pat, f"/api/v1/sites/{site['id']}/build_hooks")
             hook = next((h["url"] for h in hooks if h.get("title") == "chain"), "")
