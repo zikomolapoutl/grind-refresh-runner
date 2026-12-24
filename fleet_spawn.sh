@@ -122,19 +122,37 @@ CODE=$(curl -s -m 90 -X PATCH -H "$H" -H "Content-Type: application/json" \
   "$A/sites/$SITE_ID" -d @/tmp/bind.json -o /dev/null -w "%{http_code}")
 say "repo bind -> $CODE (inert prod=$INERT, work=$WORK)"
 
-# --- 7. fire + short watch ----------------------------------------------------
+# --- 7. fire + VERIFY (the only true eligibility test) -----------------------
+# Legacy credit accounts (and flagged sites) accept hook fires with 200 but
+# never enqueue a build (deploy error: 'credit usage exceeded'). Verification:
+# a branch-deploy must APPEAR within ~2 min of the fire, else the account is
+# not buildable -> delete the site, exit non-zero (matrix reports it).
+sleep 15   # race guard: repo binding provisions asynchronously
 if [ "$DOFIRE" = "true" ]; then
   CODE=$(curl -s -m 30 -o /dev/null -w "%{http_code}" -X POST -d "" "$HOOK")
   say "fire -> $CODE"
-  for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+  VERIFIED=0
+  for i in $(seq 1 16); do
     sleep 15
-    ST=$(curl -s -m 30 -H "$H" "$A/sites/$SITE_ID/deploys?per_page=1" | python3 -c "
+    ST=$(curl -s -m 30 -H "$H" "$A/sites/$SITE_ID/deploys?per_page=3" | python3 -c "
 import sys, json
-ds = json.load(sys.stdin)
-d = ds[0] if ds else {}
-print(d.get('id','')[:8], d.get('state',''), d.get('context',''), str(d.get('title') or '')[:30])" 2>/dev/null || echo "")
-    say "deploy poll $i: $ST"
-    case "$ST" in *ready*|*error*) break;; esac
-  done
+for d in json.load(sys.stdin):
+    if d.get('context') == 'branch-deploy':
+        print(d.get('state',''), d.get('id','')[:8])
+        break" 2>/dev/null || echo "")
+    if [ -n "$ST" ]; then
+      say "branch deploy: $ST"
+      VERIFIED=1
+      case "$ST" in ready*|error*) break;; esac
+    else
+      say "deploy poll $i: no branch deploy yet"
+    fi
+done
+  if [ "$VERIFIED" = "0" ]; then
+    say "VERIFICATION FAILED: hook accepted but no build enqueued — account/site NOT buildable"
+    curl -s -m 60 -X DELETE -H "$H" "$A/sites/$SITE_ID" -o /dev/null -w "site cleanup delete -> %{http_code}\n"
+    say "site deleted; chain $CHAIN remains unspawned (respawn on another account)"
+    exit 6
+  fi
 fi
 say "DONE site=$SITE_NAME chain=$CHAIN slice=[$OFFSET,$((OFFSET+BUDGET)))"
