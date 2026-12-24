@@ -142,14 +142,18 @@ for d in json.load(sys.stdin):
         break" 2>/dev/null || echo "")
     if [ -n "$ST" ]; then
       say "branch deploy: $ST"
-      VERIFIED=1
-      case "$ST" in ready*|error*) break;; esac
+      case "$ST" in
+        building*|ready*) VERIFIED=1; break;;
+        error*)
+          say "branch deploy errored at startup (clone/bootstrap) — NOT verified"
+          break;;
+      esac
     else
       say "deploy poll $i: no branch deploy yet"
     fi
-done
+  done
   if [ "$VERIFIED" = "0" ]; then
-    say "VERIFICATION FAILED: hook accepted but no build enqueued — account/site NOT buildable"
+    say "VERIFICATION FAILED: no buildable branch deploy — account/site NOT usable"
     curl -s -m 60 -X DELETE -H "$H" "$A/sites/$SITE_ID" -o /dev/null -w "site cleanup delete -> %{http_code}\n"
     say "site deleted; chain $CHAIN remains unspawned (respawn on another account)"
     exit 6
